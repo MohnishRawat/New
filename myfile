@@ -1,1 +1,94 @@
-Hello
+
+
+***************************************
+#Docker
+sudo apt install docker.io
+mkdir docker-project
+cd docker-project
+
+nano app.py
+name = "Mohnish"
+
+print("Hello,", name)
+print("Welcome to Docker")
+
+nano Dockerfile
+FROM python:3.11-slim
+
+WORKDIR /app
+
+COPY app.py .
+
+CMD ["python", "app.py"]
+
+sudo docker build -t myapp .
+sudo docker images
+sudo docker run myapp
+***************************
+#!/bin/bash
+
+echo "Enter a number:"
+read n
+
+sum=0
+
+echo "Numbers from 1 to $n are:"
+
+for ((i=1; i<=n; i++))
+do
+    echo $i
+    sum=$((sum + i))
+done
+
+echo "Sum = $sum"
+
+**********************************
+Git commands
+sudo apt update
+sudo apt install openssh-server -y
+ip a
+sudo apt install git -y
+mkdir git
+cd git
+sudo git init
+touch file.txt
+nano file.txt
+sudo git status 
+sudo git commit -m file.txt
+sudo git log
+sudo git config --global user.name "Your Name"
+sudo git config --global user.email "you@example.com"
+sudo git config --list
+sudo git commit -m file.txt
+sudo git remote add origin linkofrepo
+sudo git push origin master --force
+**********************
+sudo git branch
+git checkout -b iacsd
+git switch -c iacsd
+git checkout iacsd
+git push origin iacsd
+git pull origin master 
+
+*****************************
+
+ls -l file.txt
+Give owner read, write, execute
+Shell
+chmod u+rwx file.txt
+Remove write from owner
+Shell
+chmod u-w file.txt
+
+sudo useradd -m demo1
+sudo passwd demo1
+
+sudo groupadd dbda
+sudo usermod -aG dbda demo1
+
+Give rwx Permission to User Larry
+Shell
+setfacl -m u:larry:rwx file.txt
+
+setfacl -m u:larry:rwx,u:curly:rwx,g:stooges:rw- file.txt
+
