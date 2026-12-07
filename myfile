@@ -43,3 +43,22 @@ BEGIN
 END //
 
 DELIMITER ;
+
+
+
+1NF (First Normal Form)
+A table is in 1NF if:
+
+Each column contains atomic (single) values
+No multi-valued attributes
+No repeating groups
+
+2NF (Second Normal Form)
+
+A table is in 2NF if:
+
+It is already in 1NF
+No partial dependency
+Every non-key attribute depends on the whole primary key
+3NF → Remove transitive dependency.
+BCNF → Every determinant must be a candidate key.
