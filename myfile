@@ -1,64 +1,887 @@
-DELIMITER //
+=====================================================================
+ SECTION 0: SAMPLE DATA USED IN ALL EXAMPLES
+=====================================================================
+ 
+-- Create the data files in your home folder (Linux terminal):
+ 
+mkdir -p ~/data
+cat > ~/data/employees.csv << 'EOF'
+emp_id,name,dept,salary,city,join_date
+101,Rahul,IT,60000,Pune,2021-03-15
+102,Priya,HR,45000,Mumbai,2020-07-01
+103,Amit,IT,75000,Pune,2019-01-20
+104,Sneha,Finance,52000,Delhi,2022-05-10
+105,Karan,IT,48000,Nagpur,2023-02-14
+106,Neha,HR,58000,Mumbai,2021-11-30
+107,Vikas,Finance,67000,Delhi,2018-09-05
+108,Anjali,Sales,41000,Pune,2022-08-22
+109,Rohit,Sales,39000,Nagpur,2023-06-18
+110,Pooja,IT,82000,Mumbai,2017-12-01
+EOF
+ 
+cat > ~/data/departments.csv << 'EOF'
+dept,manager,location
+IT,Suresh,Pune
+HR,Meena,Mumbai
+Finance,Ramesh,Delhi
+Sales,Kiran,Nagpur
+EOF
+ 
+-- Put a copy in HDFS (needed for LOAD DATA INPATH and external tables):
+ 
+hdfs dfs -mkdir -p /user/hive/data
+hdfs dfs -put ~/data/employees.csv /user/hive/data/
+hdfs dfs -put ~/data/departments.csv /user/hive/data/
+hdfs dfs -ls /user/hive/data      -- verify files are there
+ 
+ 
 
-CREATE TRIGGER trg_scholarship
-BEFORE INSERT ON student
-FOR EACH ROW
-BEGIN
-    IF NEW.marks >= 85 THEN
-        SET NEW.scholarship = 'Eligible';
-    ELSE
-        SET NEW.scholarship = 'Not Eligible';
-    END IF;
-END //
+hive                      -- opens Hive CLI (or use: beeline -u jdbc:hive2://localhost:10000)
+ 
+-- 1.1 DATABASE ------------------------------------------------------
+ 
+CREATE DATABASE IF NOT EXISTS company_db
+COMMENT 'Employee data warehouse';
+-- Creates a database (a folder in the warehouse directory).
+ 
+SHOW DATABASES;           -- lists all databases
+USE company_db;           -- switch to this database
+DESCRIBE DATABASE company_db;   -- shows location and owner
+ 
+-- 1.2 MANAGED (INTERNAL) TABLE -------------------------------------
+ 
+CREATE TABLE IF NOT EXISTS employees (
+    emp_id     INT,
+    name       STRING,
+    dept       STRING,
+    salary     DOUBLE,
+    city       STRING,
+    join_date  DATE
+)
+ROW FORMAT DELIMITED
+FIELDS TERMINATED BY ','
+STORED AS TEXTFILE
+TBLPROPERTIES ("skip.header.line.count"="1");
+-- ROW FORMAT DELIMITED + FIELDS TERMINATED BY ',' : file is comma separated.
+-- STORED AS TEXTFILE : data stored as plain text.
+-- skip.header.line.count=1 : ignore the first (header) line of the CSV.
+-- MANAGED table: DROP TABLE deletes BOTH metadata and data.
+ 
+-- 1.3 EXTERNAL TABLE -----------------------------------------------
+ 
+CREATE EXTERNAL TABLE IF NOT EXISTS departments_ext (
+    dept      STRING,
+    manager   STRING,
+    location  STRING
+)
+ROW FORMAT DELIMITED
+FIELDS TERMINATED BY ','
+STORED AS TEXTFILE
+LOCATION '/user/hive/ext_departments/'
+TBLPROPERTIES ("skip.header.line.count"="1");
+-- EXTERNAL table: Hive only manages metadata. DROP TABLE removes only the
+-- table definition; the HDFS files remain safe.
+-- LOCATION must be an HDFS folder (not a single file).
+ 
+-- 1.4 PARTITIONED TABLE --------------------------------------------
+ 
+CREATE TABLE IF NOT EXISTS emp_partitioned (
+    emp_id     INT,
+    name       STRING,
+    salary     DOUBLE,
+    city       STRING,
+    join_date  DATE
+)
+PARTITIONED BY (dept STRING)
+STORED AS ORC;
+-- Partition column (dept) is NOT written in the column list; it becomes a
+-- folder per value (dept=IT, dept=HR ...). Queries filtering on dept scan
+-- only that folder = faster (partition pruning).
+ 
+-- 1.5 BUCKETED TABLE -----------------------------------------------
+ 
+CREATE TABLE IF NOT EXISTS emp_bucketed (
+    emp_id     INT,
+    name       STRING,
+    dept       STRING,
+    salary     DOUBLE,
+    city       STRING,
+    join_date  DATE
+)
+CLUSTERED BY (emp_id) INTO 4 BUCKETS
+STORED AS ORC;
+-- Rows are hashed on emp_id into 4 files. Helps joins and sampling.
+-- (Older Hive: SET hive.enforce.bucketing=true; before inserting.)
+ 
+-- 1.6 FILE FORMAT TABLES (ORC / PARQUET) ---------------------------
+ 
+CREATE TABLE IF NOT EXISTS emp_orc (
+    emp_id INT, name STRING, dept STRING,
+    salary DOUBLE, city STRING, join_date DATE
+)
+STORED AS ORC;
+-- ORC = columnar, compressed, fast. Use PARQUET the same way:
+-- STORED AS PARQUET;
+ 
+-- 1.7 CREATE TABLE AS SELECT (CTAS) AND LIKE -----------------------
+ 
+CREATE TABLE high_paid AS
+SELECT * FROM employees WHERE salary > 60000;
+-- Creates a new table from a query result (after data is loaded).
+ 
+CREATE TABLE emp_copy LIKE employees;
+-- Copies only the structure, not the data.
+ 
+-- 1.8 VIEW ---------------------------------------------------------
+ 
+CREATE VIEW IF NOT EXISTS it_employees AS
+SELECT emp_id, name, salary FROM employees WHERE dept = 'IT';
+-- A saved query; no data is stored.
+ 
+-- 1.9 CHECK AND MODIFY TABLES --------------------------------------
+ 
+SHOW TABLES;
+DESCRIBE employees;               -- column names and types
+DESCRIBE FORMATTED employees;     -- full details: location, type (MANAGED/EXTERNAL), format
+SHOW CREATE TABLE employees;      -- shows the full CREATE statement
+ALTER TABLE employees ADD COLUMNS (bonus DOUBLE);       -- add a column
+ALTER TABLE employees RENAME TO emp_master;             -- rename table
+ALTER TABLE emp_master RENAME TO employees;             -- rename back
+TRUNCATE TABLE emp_copy;          -- delete all rows (managed tables only)
+DROP TABLE IF EXISTS emp_copy;    -- delete table
+DROP DATABASE IF EXISTS temp_db CASCADE;  -- delete database with its tables
+ 
+ 
+=====================================================================
+ SECTION 2: LOADING DATA INTO HIVE
+=====================================================================
+ 
+-- 2.1 LOAD FROM LOCAL LINUX FILE -----------------------------------
+ 
+LOAD DATA LOCAL INPATH '/home/user/data/employees.csv'
+INTO TABLE employees;
+-- LOCAL = file is on the local machine. The file is COPIED to the table's
+-- HDFS folder. INTO appends data. (Use your real path.)
+ 
+-- 2.2 LOAD FROM HDFS ------------------------------------------------
+ 
+LOAD DATA INPATH '/user/hive/data/employees.csv'
+OVERWRITE INTO TABLE employees;
+-- No LOCAL = file is in HDFS. The file is MOVED (not copied) into the
+-- table folder. OVERWRITE replaces existing data.
+ 
+-- 2.3 LOAD EXTERNAL TABLE (just place the file) --------------------
+ 
+-- hdfs dfs -mkdir -p /user/hive/ext_departments
+-- hdfs dfs -put ~/data/departments.csv /user/hive/ext_departments/
+-- The external table reads the file immediately. No LOAD command needed.
+ 
+-- 2.4 INSERT ... SELECT (load from another table) ------------------
+ 
+INSERT INTO TABLE emp_orc
+SELECT * FROM employees;
+-- Appends rows. Use INSERT OVERWRITE TABLE to replace.
+ 
+INSERT OVERWRITE TABLE emp_bucketed
+SELECT * FROM employees;
+ 
+-- 2.5 DYNAMIC PARTITION LOAD ---------------------------------------
+ 
+SET hive.exec.dynamic.partition = true;
+SET hive.exec.dynamic.partition.mode = nonstrict;
+ 
+INSERT OVERWRITE TABLE emp_partitioned PARTITION (dept)
+SELECT emp_id, name, salary, city, join_date, dept
+FROM employees;
+-- Partition column MUST be the LAST column in SELECT.
+-- Hive creates dept=IT, dept=HR ... folders automatically.
+ 
+SHOW PARTITIONS emp_partitioned;        -- lists the partitions
+ 
+-- 2.6 STATIC PARTITION LOAD ----------------------------------------
+ 
+INSERT INTO TABLE emp_partitioned PARTITION (dept='IT')
+SELECT emp_id, name, salary, city, join_date
+FROM employees WHERE dept = 'IT';
+-- You name the partition yourself.
+ 
+-- 2.7 INSERT VALUES (small data only) ------------------------------
+ 
+INSERT INTO TABLE employees VALUES
+(111, 'Divya', 'HR', 50000, 'Pune', '2024-01-10');
+ 
+-- 2.8 VERIFY THE LOAD -----------------------------------------------
+ 
+SELECT * FROM employees LIMIT 5;
+SELECT COUNT(*) FROM employees;
+-- hdfs dfs -ls /user/hive/warehouse/company_db.db/employees   (see files)
+ 
+-- 2.9 USEFUL HIVEQL QUERIES ----------------------------------------
+ 
+SELECT dept, COUNT(*) AS total, AVG(salary) AS avg_sal
+FROM employees GROUP BY dept;                   -- group and aggregate
+ 
+SELECT dept, AVG(salary) AS avg_sal
+FROM employees GROUP BY dept
+HAVING AVG(salary) > 50000;                     -- filter groups
+ 
+SELECT * FROM employees ORDER BY salary DESC LIMIT 3;   -- top 3 salaries
+ 
+SELECT e.name, e.dept, d.manager
+FROM employees e JOIN departments_ext d ON e.dept = d.dept;   -- join
+ 
+SELECT name, salary,
+       CASE WHEN salary >= 70000 THEN 'High'
+            WHEN salary >= 50000 THEN 'Medium'
+            ELSE 'Low' END AS grade
+FROM employees;                                 -- conditional column
+ 
+SELECT name, dept, salary,
+       RANK() OVER (PARTITION BY dept ORDER BY salary DESC) AS rnk
+FROM employees;                                 -- window function
+ 
+-- Exporting a result to a local folder:
+INSERT OVERWRITE LOCAL DIRECTORY '/home/user/output/hive_result'
+ROW FORMAT DELIMITED FIELDS TERMINATED BY ','
+SELECT * FROM employees WHERE dept = 'IT';
+ 
+ 
+=====================================================================
+ SECTION 3: HIVE TO SPARK INTEGRATION
+=====================================================================
+ Idea: Spark does not have its own table catalog by default. When Hive
+ support is enabled, Spark connects to the Hive METASTORE, so it can
+ read/write Hive tables and run HiveQL-style SQL much faster.
+=====================================================================
+ 
+-- 3.1 PREREQUISITES -------------------------------------------------
+ 
+-- 1. Hive and Hadoop are installed and working.
+-- 2. Copy hive-site.xml into Spark's conf folder:
+cp $HIVE_HOME/conf/hive-site.xml $SPARK_HOME/conf/
+-- 3. If using MySQL metastore, put the MySQL JDBC jar in $SPARK_HOME/jars/.
+-- 4. Start the Hive metastore service (if using remote metastore):
+hive --service metastore &
+-- 5. Important property inside hive-site.xml:
+--      hive.metastore.uris = thrift://localhost:9083
+--      (and spark.sql.warehouse.dir / hive.metastore.warehouse.dir)
+ 
+-- 3.2 START SPARK WITH HIVE SUPPORT --------------------------------
+ 
+pyspark                           -- interactive Python shell (spark variable is ready)
+spark-shell                       -- interactive Scala shell
+spark-sql                         -- SQL-only shell that talks to Hive tables
+ 
+-- 3.3 CREATE SPARKSESSION WITH HIVE SUPPORT (in a Python script) ----
+ 
+from pyspark.sql import SparkSession
+ 
+spark = (SparkSession.builder
+         .appName("HiveSparkIntegration")
+         .config("hive.metastore.uris", "thrift://localhost:9083")
+         .config("spark.sql.warehouse.dir", "/user/hive/warehouse")
+         .enableHiveSupport()
+         .getOrCreate())
+-- enableHiveSupport() is the KEY line. It connects Spark to the Hive metastore.
+-- (Old Spark 1.x used HiveContext; Spark 2+ uses SparkSession.)
+ 
+sc = spark.sparkContext            -- SparkContext for RDD work
+ 
+-- 3.4 READ HIVE TABLES IN SPARK ------------------------------------
+ 
+spark.sql("SHOW DATABASES").show()              -- lists Hive databases
+spark.sql("USE company_db")                     -- select database
+spark.sql("SHOW TABLES").show()                 -- lists Hive tables
+ 
+df = spark.sql("SELECT * FROM employees")       -- query Hive table into DataFrame
+df.show()
+ 
+df2 = spark.table("company_db.employees")       -- read table directly as DataFrame
+df2.printSchema()
+ 
+-- 3.5 WRITE FROM SPARK INTO HIVE -----------------------------------
+ 
+high = df.filter(df.salary > 60000)
+ 
+high.write.mode("overwrite").saveAsTable("company_db.high_paid_spark")
+-- Creates a NEW Hive table (managed) from a DataFrame and writes data.
+-- Modes: overwrite, append, ignore, errorifexists (default).
+ 
+high.write.mode("append").insertInto("company_db.high_paid_spark")
+-- Inserts into an EXISTING Hive table. Column ORDER must match the table.
+ 
+df.write.mode("overwrite").format("parquet") \
+    .partitionBy("dept").saveAsTable("company_db.emp_spark_part")
+-- Writes a partitioned Parquet Hive table.
+ 
+-- 3.6 RUN HIVE DDL FROM SPARK --------------------------------------
+ 
+spark.sql("""
+    CREATE TABLE IF NOT EXISTS company_db.emp_from_spark (
+        emp_id INT, name STRING, salary DOUBLE
+    ) STORED AS PARQUET
+""")
+ 
+spark.sql("""
+    INSERT INTO company_db.emp_from_spark
+    SELECT emp_id, name, salary FROM company_db.employees
+""")
+ 
+-- 3.7 SUBMIT A SPARK JOB THAT USES HIVE ----------------------------
+ 
+spark-submit --master yarn --deploy-mode client \
+  --files $SPARK_HOME/conf/hive-site.xml \
+  hive_spark_app.py
+-- --files ships hive-site.xml so the job can find the metastore.
+-- Use --master local[*] for testing on one machine.
+=====================================================================
 
-DELIMITER ;
 
-
-DELIMITER //
-
-CREATE PROCEDURE StudentCursor()
-BEGIN
-    DECLARE done INT DEFAULT 0;
-    DECLARE v_name VARCHAR(50);
-
-    DECLARE cur CURSOR FOR
-        SELECT sname FROM student;
-
-    DECLARE CONTINUE HANDLER FOR NOT FOUND
-        SET done = 1;
-
-    OPEN cur;
-
-    read_loop: LOOP
-        FETCH cur INTO v_name;
-
-        IF done = 1 THEN
-            LEAVE read_loop;
-        END IF;
-
-        SELECT v_name;
-    END LOOP;
-
-    CLOSE cur;
-END //
-
-DELIMITER ;
-
-
-
-1NF (First Normal Form)
-A table is in 1NF if:
-
-Each column contains atomic (single) values
-No multi-valued attributes
-No repeating groups
-
-2NF (Second Normal Form)
-
-A table is in 2NF if:
-
-It is already in 1NF
-No partial dependency
-Every non-key attribute depends on the whole primary key
-3NF → Remove transitive dependency.
-BCNF → Every determinant must be a candidate key.
+-- 4.1 REGISTER A DATAFRAME AS A TEMPORARY VIEW ---------------------
+ 
+emp = spark.read.csv("/user/hive/data/employees.csv", header=True, inferSchema=True)
+emp.createOrReplaceTempView("emp_view")
+-- Temp view lives only in this Spark session. No data is copied.
+ 
+emp.createOrReplaceGlobalTempView("emp_global")
+spark.sql("SELECT * FROM global_temp.emp_global").show()
+-- Global temp view is shared across sessions in the same application.
+-- It is accessed with the prefix global_temp.
+ 
+dept = spark.read.csv("/user/hive/data/departments.csv", header=True, inferSchema=True)
+dept.createOrReplaceTempView("dept_view")
+ 
+-- 4.2 BASIC QUERIES -------------------------------------------------
+ 
+spark.sql("SELECT * FROM emp_view").show()                       -- all rows
+spark.sql("SELECT name, salary FROM emp_view WHERE salary > 50000").show()
+spark.sql("SELECT * FROM emp_view ORDER BY salary DESC LIMIT 3").show()
+spark.sql("SELECT DISTINCT city FROM emp_view").show()
+spark.sql("SELECT COUNT(*) AS total FROM emp_view").show()
+ 
+-- 4.3 GROUP BY AND AGGREGATES --------------------------------------
+ 
+spark.sql("""
+    SELECT dept, COUNT(*) AS total, ROUND(AVG(salary),2) AS avg_sal,
+           MAX(salary) AS max_sal, SUM(salary) AS total_sal
+    FROM emp_view
+    GROUP BY dept
+    HAVING COUNT(*) > 1
+    ORDER BY avg_sal DESC
+""").show()
+ 
+-- 4.4 JOINS ---------------------------------------------------------
+ 
+spark.sql("""
+    SELECT e.name, e.dept, e.salary, d.manager
+    FROM emp_view e
+    INNER JOIN dept_view d ON e.dept = d.dept
+""").show()
+-- Other joins: LEFT JOIN, RIGHT JOIN, FULL OUTER JOIN, CROSS JOIN,
+-- LEFT SEMI JOIN (rows in left that have a match), LEFT ANTI JOIN (no match).
+ 
+-- 4.5 CASE WHEN, SUBQUERY AND CTE ----------------------------------
+ 
+spark.sql("""
+    SELECT name, salary,
+           CASE WHEN salary >= 70000 THEN 'High'
+                WHEN salary >= 50000 THEN 'Medium'
+                ELSE 'Low' END AS grade
+    FROM emp_view
+""").show()
+ 
+spark.sql("""
+    SELECT name, salary FROM emp_view
+    WHERE salary > (SELECT AVG(salary) FROM emp_view)
+""").show()
+-- Subquery: employees earning more than the company average.
+ 
+spark.sql("""
+    WITH dept_avg AS (
+        SELECT dept, AVG(salary) AS avg_sal FROM emp_view GROUP BY dept
+    )
+    SELECT e.name, e.dept, e.salary, d.avg_sal
+    FROM emp_view e JOIN dept_avg d ON e.dept = d.dept
+    WHERE e.salary > d.avg_sal
+""").show()
+-- CTE (WITH clause): a named temporary result to make queries readable.
+ 
+-- 4.6 WINDOW FUNCTIONS ---------------------------------------------
+ 
+spark.sql("""
+    SELECT name, dept, salary,
+           RANK()       OVER (PARTITION BY dept ORDER BY salary DESC) AS rnk,
+           DENSE_RANK() OVER (PARTITION BY dept ORDER BY salary DESC) AS drnk,
+           ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) AS rn,
+           LAG(salary)  OVER (PARTITION BY dept ORDER BY salary)      AS prev_sal,
+           SUM(salary)  OVER (PARTITION BY dept)                      AS dept_total
+    FROM emp_view
+""").show()
+-- Window functions calculate over a group of rows WITHOUT collapsing them.
+-- Top-N per group: wrap the query and filter WHERE rn <= 2.
+ 
+-- 4.7 BUILT-IN FUNCTIONS -------------------------------------------
+ 
+spark.sql("""
+    SELECT UPPER(name) AS name_up, LENGTH(name) AS len,
+           CONCAT(name, ' - ', dept) AS label,
+           YEAR(join_date) AS join_year,
+           DATEDIFF(current_date(), join_date) AS days_worked,
+           ROUND(salary/12, 2) AS monthly
+    FROM emp_view
+""").show()
+ 
+-- 4.8 USER DEFINED FUNCTION (UDF) ----------------------------------
+ 
+from pyspark.sql.types import StringType
+ 
+def grade(sal):
+    if sal >= 70000: return "High"
+    elif sal >= 50000: return "Medium"
+    return "Low"
+ 
+spark.udf.register("grade_udf", grade, StringType())
+spark.sql("SELECT name, salary, grade_udf(salary) AS grade FROM emp_view").show()
+-- UDFs are slower than built-in functions; prefer built-ins when possible.
+ 
+-- 4.9 QUERY HIVE TABLES / SAVE RESULTS -----------------------------
+ 
+spark.sql("SELECT dept, COUNT(*) c FROM company_db.employees GROUP BY dept").show()
+-- (needs enableHiveSupport)
+ 
+result = spark.sql("SELECT dept, AVG(salary) avg_sal FROM emp_view GROUP BY dept")
+result.write.mode("overwrite").parquet("/user/hive/output/dept_avg")
+result.write.mode("overwrite").option("header", True).csv("/user/hive/output/dept_avg_csv")
+ 
+-- 4.10 USEFUL COMMANDS ---------------------------------------------
+ 
+spark.sql("SHOW TABLES").show()
+spark.sql("DESCRIBE emp_view").show()
+spark.sql("EXPLAIN SELECT * FROM emp_view WHERE salary > 50000").show(truncate=False)
+spark.catalog.listTables()                       -- list tables via catalog API
+spark.catalog.dropTempView("emp_view")           -- remove a temp view
+ 
+ 
+=====================================================================
+ SECTION 5: RDD (Resilient Distributed Dataset)
+=====================================================================
+ RDD = Spark's basic data structure: an immutable, distributed collection
+ of objects split into partitions.
+   Resilient   -> rebuilds lost partitions using lineage (history of steps).
+   Distributed -> spread across cluster machines.
+   Dataset     -> collection of records.
+ Two types of operations:
+   TRANSFORMATION -> creates a NEW RDD. LAZY (nothing runs yet).
+   ACTION         -> triggers execution and returns a result or saves data.
+ Spark builds a DAG of transformations and runs it only when an action
+ is called (this is "lazy evaluation").
+=====================================================================
+ 
+sc = spark.sparkContext          -- (already available as sc in pyspark shell)
+ 
+-- 5.1 CREATING RDDs -------------------------------------------------
+ 
+nums = sc.parallelize([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])         -- from a Python list
+nums4 = sc.parallelize(range(1, 11), 4)                         -- 4 partitions
+lines = sc.textFile("/user/hive/data/employees.csv")            -- from a file (HDFS/local)
+files = sc.wholeTextFiles("/user/hive/data/")                   -- (filename, content) pairs
+empty = sc.emptyRDD()                                           -- empty RDD
+from_df = spark.table("company_db.employees").rdd               -- RDD from Hive/DataFrame (Row objects)
+ 
+nums.getNumPartitions()          -- number of partitions
+ 
+-- 5.2 TRANSFORMATIONS ON NORMAL RDD --------------------------------
+ 
+nums.map(lambda x: x * 2)                      -- apply function to each element -> 2,4,6...
+nums.filter(lambda x: x % 2 == 0)              -- keep only even numbers
+words = sc.parallelize(["hello world", "hello spark", "big data"])
+words.flatMap(lambda s: s.split(" "))          -- one-to-many: splits into single words
+words.map(lambda s: s.split(" "))              -- compare: gives lists of words (not flat)
+sc.parallelize([1,2,2,3,3,3]).distinct()       -- remove duplicates -> 1,2,3
+a = sc.parallelize([1, 2, 3, 4])
+b = sc.parallelize([3, 4, 5, 6])
+a.union(b)                                     -- all elements (keeps duplicates) -> 1,2,3,4,3,4,5,6
+a.intersection(b)                              -- common elements -> 3,4
+a.subtract(b)                                  -- in a but not in b -> 1,2
+a.cartesian(b)                                 -- every pair (a_i, b_j)
+nums.sample(False, 0.5)                        -- random 50% sample without replacement
+nums.mapPartitions(lambda it: [sum(it)])       -- function runs once per partition (efficient)
+nums.zipWithIndex()                            -- (element, index) pairs
+nums.sortBy(lambda x: -x)                      -- sort descending
+nums.repartition(8)                            -- increase/decrease partitions (full shuffle)
+nums.coalesce(2)                               -- reduce partitions (no full shuffle)
+a.zip(b)                                       -- pair elements by position (same size needed)
+nums.keyBy(lambda x: x % 3)                    -- creates (key, value) pairs using a function
+ 
+-- 5.3 TRANSFORMATIONS ON PAIR RDD (key, value) ---------------------
+ 
+pairs = sc.parallelize([("IT", 60000), ("HR", 45000), ("IT", 75000), ("HR", 58000), ("Sales", 41000)])
+ 
+pairs.reduceByKey(lambda x, y: x + y)          -- sum values per key (combines locally first = FAST)
+pairs.groupByKey().mapValues(list)             -- gather all values per key (shuffles everything: SLOWER)
+pairs.mapValues(lambda v: v * 1.1)             -- change only the value
+pairs.flatMapValues(lambda v: [v, v + 1000])   -- one-to-many on values
+pairs.keys()                                   -- only keys
+pairs.values()                                 -- only values
+pairs.sortByKey()                              -- sort by key (ascending); sortByKey(False) = descending
+pairs.countByKey()                             -- ACTION: dict of count per key
+pairs.aggregateByKey((0, 0),
+        lambda acc, v: (acc[0] + v, acc[1] + 1),
+        lambda a, b: (a[0] + b[0], a[1] + b[1]))   -- (sum, count) per key -> used for average
+pairs.combineByKey(lambda v: (v, 1),
+        lambda acc, v: (acc[0] + v, acc[1] + 1),
+        lambda a, b: (a[0] + b[0], a[1] + b[1]))   -- most general key aggregation
+pairs.foldByKey(0, lambda x, y: x + y)         -- like reduceByKey with a zero value
+ 
+d1 = sc.parallelize([("IT", "Suresh"), ("HR", "Meena")])
+d2 = sc.parallelize([("IT", 3), ("HR", 2), ("Sales", 1)])
+d2.join(d1)                                    -- inner join on key -> (key, (v2, v1))
+d2.leftOuterJoin(d1)                           -- keep all keys from d2
+d2.rightOuterJoin(d1)                          -- keep all keys from d1
+d2.fullOuterJoin(d1)                           -- keep all keys from both
+d1.cogroup(d2)                                 -- groups both RDDs by key
+ 
+-- 5.4 ACTIONS -------------------------------------------------------
+ 
+nums.collect()                      -- return ALL elements to driver (careful with big data!)
+nums.count()                        -- number of elements -> 10
+nums.first()                        -- first element -> 1
+nums.take(3)                        -- first 3 elements -> [1,2,3]
+nums.takeOrdered(3)                 -- smallest 3 -> [1,2,3]
+nums.takeOrdered(3, key=lambda x: -x)   -- largest 3 -> [10,9,8]
+nums.top(3)                         -- largest 3 -> [10,9,8]
+nums.takeSample(False, 3)           -- random 3 elements to driver
+nums.reduce(lambda x, y: x + y)     -- combine all elements -> 55
+nums.fold(0, lambda x, y: x + y)    -- like reduce, but with a zero (initial) value -> 55
+nums.aggregate((0, 0),
+        lambda acc, x: (acc[0] + x, acc[1] + 1),
+        lambda a, b: (a[0] + b[0], a[1] + b[1]))   -- (sum, count) = (55, 10)
+nums.sum(); nums.mean(); nums.max(); nums.min(); nums.stdev()   -- numeric actions
+nums.countByValue()                 -- dict of value -> count
+nums.foreach(lambda x: print(x))    -- run function on each element on the executors (no return)
+nums.isEmpty()                      -- True/False
+nums.saveAsTextFile("/user/hive/output/rdd_nums")   -- save as text (folder of part files)
+pairs.collectAsMap()                -- pair RDD to a Python dictionary
+pairs.lookup("IT")                  -- all values for a key
+ 
+-- 5.5 NARROW vs WIDE TRANSFORMATIONS -------------------------------
+ 
+-- NARROW (no shuffle, each output partition depends on ONE input partition):
+--     map, filter, flatMap, mapPartitions, union, sample, coalesce
+-- WIDE (shuffle across the network, data moves between partitions):
+--     reduceByKey, groupByKey, join, distinct, repartition, sortByKey
+-- Each wide transformation creates a new STAGE in the DAG.
+ 
+-- 5.6 PRACTICAL: WORD COUNT ----------------------------------------
+ 
+text = sc.parallelize(["hello world", "hello spark world", "spark is fast"])
+counts = (text.flatMap(lambda line: line.split(" "))     -- split into words
+              .map(lambda w: (w, 1))                      -- (word, 1)
+              .reduceByKey(lambda a, b: a + b)            -- add counts per word
+              .sortBy(lambda x: -x[1]))                   -- highest first
+counts.collect()
+-- Output: [('hello', 2), ('world', 2), ('spark', 2), ('is', 1), ('fast', 1)]
+counts.saveAsTextFile("/user/hive/output/wordcount")
+ 
+-- 5.7 PRACTICAL: PROCESS employees.csv WITH RDD --------------------
+ 
+lines = sc.textFile("/user/hive/data/employees.csv")
+header = lines.first()                                    -- first line = header
+data = lines.filter(lambda l: l != header)                -- remove header
+rows = data.map(lambda l: l.split(","))                   -- split each line into fields
+emp = rows.map(lambda r: (r[0], r[1], r[2], float(r[3]), r[4]))   -- (id,name,dept,salary,city)
+ 
+emp.map(lambda e: (e[2], e[3])).reduceByKey(lambda a, b: a + b).collect()   -- total salary per dept
+emp.filter(lambda e: e[3] > 60000).map(lambda e: e[1]).collect()            -- names with salary > 60000
+emp.map(lambda e: (e[2], 1)).reduceByKey(lambda a, b: a + b).collect()      -- employees per dept
+(emp.map(lambda e: (e[2], (e[3], 1)))
+    .reduceByKey(lambda a, b: (a[0] + b[0], a[1] + b[1]))
+    .mapValues(lambda v: v[0] / v[1])
+    .collect())                                                             -- average salary per dept
+emp.sortBy(lambda e: -e[3]).take(3)                                         -- top 3 earners
+ 
+-- 5.8 PERSISTENCE (CACHING) ----------------------------------------
+ 
+from pyspark import StorageLevel
+emp.cache()                                        -- keep in memory after the first action
+emp.persist(StorageLevel.MEMORY_AND_DISK)          -- spill to disk if memory is full
+emp.unpersist()                                    -- remove from cache
+-- Use cache when the same RDD is used many times. It is lazy too: data is
+-- cached after the first action runs.
+ 
+-- 5.9 SHARED VARIABLES ---------------------------------------------
+ 
+bc = sc.broadcast({"IT": "Suresh", "HR": "Meena"})   -- read-only copy on every executor
+emp.map(lambda e: (e[1], bc.value.get(e[2]))).collect()   -- map-side lookup, no shuffle
+ 
+acc = sc.accumulator(0)                              -- counter that executors can add to
+emp.foreach(lambda e: acc.add(1))
+acc.value                                            -- read ONLY on the driver -> number of rows
+ 
+-- 5.10 LINEAGE AND DAG ---------------------------------------------
+ 
+print(counts.toDebugString().decode())               -- shows the lineage (steps to rebuild the RDD)
+ 
+-- 5.11 RDD <-> DataFrame -------------------------------------------
+ 
+df_from_rdd = emp.toDF(["emp_id", "name", "dept", "salary", "city"])   -- RDD -> DataFrame
+df_from_rdd.show()
+back_to_rdd = df_from_rdd.rdd                                           -- DataFrame -> RDD of Row
+ 
+ 
+=====================================================================
+ SECTION 6: DATAFRAME
+=====================================================================
+ DataFrame = distributed table with named columns and a schema (like a
+ SQL table or pandas DataFrame). It is optimized by Catalyst, so it is
+ usually faster than raw RDD. Also LAZY: transformations build a plan;
+ actions run it.
+=====================================================================
+ 
+from pyspark.sql import functions as F
+from pyspark.sql.types import *
+from pyspark.sql.window import Window
+ 
+-- 6.1 CREATING DATAFRAMES ------------------------------------------
+ 
+-- (a) From a Python list
+data = [(101, "Rahul", "IT", 60000), (102, "Priya", "HR", 45000), (103, "Amit", "IT", 75000)]
+df_list = spark.createDataFrame(data, ["emp_id", "name", "dept", "salary"])
+ 
+-- (b) With an explicit schema (faster and safer than inferSchema)
+schema = StructType([
+    StructField("emp_id", IntegerType(), True),
+    StructField("name", StringType(), True),
+    StructField("dept", StringType(), True),
+    StructField("salary", DoubleType(), True),
+    StructField("city", StringType(), True),
+    StructField("join_date", DateType(), True)
+])
+df = spark.read.csv("/user/hive/data/employees.csv", header=True, schema=schema)
+ 
+-- (c) With inferSchema (Spark guesses types; reads data twice)
+df_infer = spark.read.csv("/user/hive/data/employees.csv", header=True, inferSchema=True)
+ 
+-- (d) Other formats
+df_json = spark.read.json("/user/hive/data/emp.json")
+df_parq = spark.read.parquet("/user/hive/output/dept_avg")
+df_orc  = spark.read.orc("/user/hive/output/emp_orc")
+df_gen  = spark.read.format("csv").option("header", "true").load("/user/hive/data/employees.csv")
+ 
+-- (e) From an RDD
+df_rdd = emp.toDF(["emp_id", "name", "dept", "salary", "city"])
+ 
+-- (f) From a Hive table (needs enableHiveSupport)
+df_hive = spark.table("company_db.employees")
+df_hive2 = spark.sql("SELECT * FROM company_db.employees")
+ 
+-- (g) From pandas
+-- import pandas as pd ; spark.createDataFrame(pd.DataFrame(...))
+ 
+dept_df = spark.read.csv("/user/hive/data/departments.csv", header=True, inferSchema=True)
+ 
+-- 6.2 INSPECTING A DATAFRAME (mostly actions or metadata) ----------
+ 
+df.show()                         -- ACTION: print first 20 rows
+df.show(5, truncate=False)        -- 5 rows, full column width
+df.printSchema()                  -- column names, types, nullable
+df.columns                        -- list of column names
+df.dtypes                         -- list of (name, type)
+df.schema                         -- StructType object
+df.describe().show()              -- ACTION: count, mean, stddev, min, max
+df.summary().show()               -- adds percentiles (25%, 50%, 75%)
+ 
+-- 6.3 TRANSFORMATIONS (lazy: return a new DataFrame) ---------------
+ 
+-- SELECT columns
+df.select("name", "salary")
+df.select(df.name, (df.salary * 12).alias("annual_salary"))
+df.select(F.col("name"), F.upper(F.col("dept")).alias("dept_up"))
+df.selectExpr("name", "salary * 12 as annual", "upper(dept) as dept_up")   -- SQL expressions
+ 
+-- FILTER / WHERE
+df.filter(df.salary > 50000)
+df.where("salary > 50000 AND dept = 'IT'")
+df.filter((F.col("dept") == "IT") | (F.col("city") == "Pune"))   -- use & | ~ with brackets
+df.filter(F.col("dept").isin("IT", "HR"))
+df.filter(F.col("name").like("A%"))                              -- names starting with A
+df.filter(F.col("salary").between(45000, 60000))
+df.filter(F.col("city").isNull())
+ 
+-- ADD / CHANGE / DROP COLUMNS
+df.withColumn("bonus", F.col("salary") * 0.10)                          -- new column
+df.withColumn("salary", F.col("salary").cast("int"))                    -- change type
+df.withColumn("grade", F.when(F.col("salary") >= 70000, "High")
+                        .when(F.col("salary") >= 50000, "Medium")
+                        .otherwise("Low"))                              -- CASE WHEN
+df.withColumn("join_year", F.year("join_date"))
+df.withColumn("today", F.current_date())
+df.withColumn("source", F.lit("HR_system"))                              -- constant column
+df.withColumnRenamed("name", "emp_name")                                -- rename
+df.drop("city")                                                         -- remove column
+ 
+-- DUPLICATES, SORT, LIMIT
+df.distinct()
+df.dropDuplicates(["dept", "city"])
+df.orderBy("salary")                                  -- ascending
+df.orderBy(F.col("salary").desc())                    -- descending
+df.sort("dept", F.col("salary").desc())
+df.limit(5)
+ 
+-- GROUP BY AND AGGREGATE
+df.groupBy("dept").count()
+df.groupBy("dept").agg(
+    F.count("*").alias("total"),
+    F.round(F.avg("salary"), 2).alias("avg_sal"),
+    F.max("salary").alias("max_sal"),
+    F.min("salary").alias("min_sal"),
+    F.sum("salary").alias("total_sal")
+)
+df.groupBy("dept", "city").agg(F.avg("salary"))
+df.agg(F.avg("salary"), F.max("salary"))               -- aggregate on the whole DataFrame
+df.groupBy("dept").pivot("city").sum("salary")         -- pivot: city values become columns
+ 
+-- JOINS
+df.join(dept_df, "dept")                               -- inner join (default)
+df.join(dept_df, df.dept == dept_df.dept, "left")      -- left join with condition
+-- Join types: inner, left, right, outer (full), left_semi, left_anti, cross
+df.join(F.broadcast(dept_df), "dept")                  -- broadcast join (small table sent to all nodes)
+ 
+-- SET OPERATIONS
+df.union(df)                                           -- append rows (same column order)
+df.unionByName(df)                                     -- append matching by column name
+df.intersect(df)                                       -- common rows
+df.exceptAll(df)                                       -- rows in first but not second
+ 
+-- WINDOW FUNCTIONS
+w = Window.partitionBy("dept").orderBy(F.col("salary").desc())
+df.withColumn("rank", F.rank().over(w))
+df.withColumn("dense_rank", F.dense_rank().over(w))
+df.withColumn("row_num", F.row_number().over(w))
+df.withColumn("prev_salary", F.lag("salary", 1).over(w))
+df.withColumn("dept_total", F.sum("salary").over(Window.partitionBy("dept")))
+-- Top 2 earners per department:
+df.withColumn("rn", F.row_number().over(w)).filter("rn <= 2").drop("rn")
+ 
+-- NULL HANDLING
+df.na.drop()                                           -- drop rows having any null
+df.na.drop(subset=["city"])                            -- drop rows where city is null
+df.na.fill({"city": "Unknown", "salary": 0})           -- replace nulls
+df.fillna(0)
+df.na.replace("Mumbai", "Bombay", "city")
+ 
+-- STRING / DATE / MATH FUNCTIONS (from pyspark.sql.functions)
+F.concat_ws("-", "name", "dept")      F.substring("name", 1, 3)     F.trim("name")
+F.lower("name")     F.length("name")     F.regexp_replace("city", "Pune", "PUNE")
+F.to_date("join_date")     F.datediff(F.current_date(), "join_date")
+F.date_format("join_date", "yyyy-MM")     F.add_months("join_date", 6)
+F.round("salary", 0)    F.sqrt("salary")    F.abs("salary")
+ 
+-- ARRAYS / EXPLODE
+arr_df = spark.createDataFrame([(1, ["a", "b"]), (2, ["c"])], ["id", "letters"])
+arr_df.select("id", F.explode("letters").alias("letter"))       -- one row per array element
+df.withColumn("skills", F.split(F.lit("py,sql,spark"), ","))    -- string to array
+ 
+-- REPARTITION / CACHE
+df.repartition(8)                      -- change partitions (shuffle)
+df.repartition("dept")                 -- partition by column
+df.coalesce(2)                         -- reduce partitions
+df.cache()                             -- keep in memory (lazy)
+df.persist(StorageLevel.MEMORY_AND_DISK)
+df.unpersist()
+ 
+-- 6.4 ACTIONS (these trigger execution) ----------------------------
+ 
+df.show()                              -- print rows
+df.count()                             -- number of rows
+df.first()                             -- first Row
+df.head()                              -- first Row (head(3) = list of 3 Rows)
+df.take(3)                             -- list of first 3 Rows
+df.tail(2)                             -- last 2 Rows
+df.collect()                           -- all rows to driver (careful with big data)
+df.toPandas()                          -- convert to pandas (small data only)
+df.describe().show()
+df.foreach(lambda row: print(row))     -- run function on each row on executors
+df.isEmpty()                           -- check emptiness (Spark 3.3+)
+df.groupBy("dept").count().show()      -- show is the action here
+df.explain()                           -- prints the execution plan (does not run the job)
+df.explain(True)                       -- parsed, analyzed, optimized and physical plans
+ 
+-- 6.5 WRITING DATAFRAMES (also actions) ----------------------------
+ 
+df.write.mode("overwrite").csv("/user/hive/output/emp_csv", header=True)
+df.write.mode("overwrite").parquet("/user/hive/output/emp_parquet")
+df.write.mode("overwrite").orc("/user/hive/output/emp_orc")
+df.write.mode("overwrite").json("/user/hive/output/emp_json")
+df.write.mode("append").partitionBy("dept").parquet("/user/hive/output/emp_part")
+df.coalesce(1).write.mode("overwrite").csv("/user/hive/output/emp_single", header=True)   -- one output file
+df.write.mode("overwrite").saveAsTable("company_db.emp_df_table")                          -- Hive table
+df.write.mode("append").insertInto("company_db.emp_df_table")
+df.write.format("jdbc").option("url", "jdbc:mysql://localhost:3306/db") \
+    .option("dbtable", "employees").option("user", "root").option("password", "pass").save()
+-- Save modes: overwrite, append, ignore, errorifexists.
+ 
+-- 6.6 DATAFRAME + SQL TOGETHER --------------------------------------
+ 
+df.createOrReplaceTempView("emp_df")
+spark.sql("SELECT dept, AVG(salary) FROM emp_df GROUP BY dept").show()
+-- You can mix SQL and DataFrame code: SQL result is a DataFrame.
+ 
+-- 6.7 PRACTICAL EXAMPLE (end to end, Hive -> Spark -> Hive) --------
+ 
+emp_df = spark.table("company_db.employees")                              -- 1. read from Hive
+clean = (emp_df.dropDuplicates(["emp_id"])
+               .na.fill({"city": "Unknown"})
+               .withColumn("annual_salary", F.col("salary") * 12))        -- 2. clean and enrich
+report = (clean.groupBy("dept")
+               .agg(F.count("*").alias("employees"),
+                    F.round(F.avg("annual_salary"), 0).alias("avg_annual"))
+               .orderBy(F.col("avg_annual").desc()))                      -- 3. aggregate
+report.show()                                                             -- 4. action
+report.write.mode("overwrite").saveAsTable("company_db.dept_report")      -- 5. write back to Hive
+ 
+ 
+=====================================================================
+ SECTION 7: RDD vs DATAFRAME vs SPARK SQL (QUICK COMPARISON)
+=====================================================================
+ 
+Feature          | RDD                      | DataFrame                  | Spark SQL
+-----------------+--------------------------+----------------------------+--------------------------
+Structure        | Unstructured objects     | Named columns + schema     | Tables/views with schema
+Optimization     | No optimizer             | Catalyst + Tungsten        | Catalyst + Tungsten
+Performance      | Slower                   | Faster                     | Same as DataFrame
+Type safety      | Compile-time (Scala)     | Runtime (Python)           | Runtime
+Ease of use      | Low-level, more code     | Easy API                   | Easiest for SQL users
+Use when         | Unstructured data, full  | Structured/semi-structured | You know SQL and want
+                 | control, custom logic    | data (CSV, JSON, Hive)     | quick analysis
+ 
+ 
+=====================================================================
+ SECTION 8: SCALA EQUIVALENTS (spark-shell, quick reference)
+=====================================================================
+ 
+-- SparkSession with Hive
+import org.apache.spark.sql.SparkSession
+val spark = SparkSession.builder().appName("HiveSpark").enableHiveSupport().getOrCreate()
+val sc = spark.sparkContext
+ 
+-- RDD
+val nums = sc.parallelize(1 to 10)
+nums.map(x => x * 2).filter(x => x > 5).collect()
+val words = sc.parallelize(List("hello world", "hello spark"))
+words.flatMap(_.split(" ")).map(w => (w, 1)).reduceByKey(_ + _).collect()
+nums.reduce(_ + _)
+nums.count()
+ 
+-- DataFrame
+val df = spark.read.option("header", "true").option("inferSchema", "true").csv("/user/hive/data/employees.csv")
+df.show()
+df.printSchema()
+df.select("name", "salary").filter($"salary" > 50000).show()
+df.groupBy("dept").avg("salary").show()
+df.withColumn("bonus", $"salary" * 0.1).show()
+df.createOrReplaceTempView("emp_view")
+spark.sql("SELECT dept, COUNT(*) FROM emp_view GROUP BY dept").show()
+df.write.mode("overwrite").saveAsTable("company_db.emp_scala")
+ 
+ 
