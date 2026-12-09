@@ -1,3 +1,32 @@
+from pyspark.sql import SparkSession
+from pyspark.ml.feature import Tokenizer, NGram
+
+spark = SparkSession.builder.appName("NGramExample").getOrCreate()
+
+# Sample text data
+df = spark.createDataFrame(
+    [
+        (0, "I heard about Spark"),
+        (1, "I wish Java could use case classes"),
+        (2, "Logistic regression models are neat"),
+    ],
+    ["id", "text"]
+)
+
+# Step 1: Convert text into tokens
+tokenizer = Tokenizer(inputCol="text", outputCol="words")
+words_df = tokenizer.transform(df)
+
+# Step 2: Bigram (n = 2)
+bigram = NGram(n=2, inputCol="words", outputCol="bigrams")
+bigram_df = bigram.transform(words_df)
+
+# Step 3: Trigram (n = 3)
+trigram = NGram(n=3, inputCol="words", outputCol="trigrams")
+trigram_df = trigram.transform(words_df)
+
+bigram_df.select("id", "text", "bigrams").show(truncate=False)
+trigram_df.select("id", "trigrams").show(truncate=False)
 =====================================================================
  SECTION 0: SAMPLE DATA USED IN ALL EXAMPLES
 =====================================================================
